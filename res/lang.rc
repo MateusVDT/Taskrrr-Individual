@@ -1,0 +1,6 @@
+#include "resource.h"
+
+// Traduções embutidas: usadas quando a pasta lang\ não existe ao lado do executável.
+IDR_LANG_PTBR RCDATA "../lang/pt-BR.txt"
+IDR_LANG_EN   RCDATA "../lang/en.txt"
+IDR_LANG_FR   RCDATA "../lang/fr.txt"
