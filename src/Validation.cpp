@@ -216,3 +216,29 @@ std::string MinutesToHM(int minutes) {
     std::snprintf(buf, sizeof buf, "%02d:%02d", minutes / 60, minutes % 60);
     return buf;
 }
+
+TextTerms ParseTextTerms(const std::string& text) {
+    TextTerms out;
+    auto flush = [&out](const std::string& raw) {
+        const std::string::size_type a = raw.find_first_not_of(" \t");
+        if (a == std::string::npos) return;
+        const std::string t = raw.substr(a, raw.find_last_not_of(" \t") - a + 1);
+        if (t[0] == '!') {
+            const std::string::size_type b = t.find_first_not_of(" \t", 1);
+            if (b != std::string::npos) out.exclude.push_back(t.substr(b));
+        } else {
+            out.include.push_back(t);
+        }
+    };
+    std::string cur;
+    for (char c : text) {
+        if (c == ',') {
+            flush(cur);
+            cur.clear();
+        } else {
+            cur += c;
+        }
+    }
+    flush(cur);
+    return out;
+}

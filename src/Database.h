@@ -124,6 +124,25 @@ struct HoraFilter {
     std::string texto;          // contém, na observação
 };
 
+// Uma série de um gráfico salvo: um conjunto de filtros da aba Horas.
+// filtro.pessoa é preenchido na hora da consulta.
+struct DatasetSeries {
+    std::string rotulo;
+    HoraFilter  filtro;
+};
+
+// Gráfico salvo (aba Relatórios). modelo = índice de ChartKind; medida 0 = tempo, 1 = quantidade;
+// agrupar 0 = uma fatia por série, 1 = por tarefa, 2 = por solicitante (usa a primeira série).
+struct SavedChart {
+    int                        id      = 0;
+    int                        pessoa  = 0;
+    std::string                nome;
+    int                        modelo  = 0;
+    int                        medida  = 0;
+    int                        agrupar = 0;
+    std::vector<DatasetSeries> series;
+};
+
 class Database {
 public:
     Database() = default;
@@ -141,6 +160,7 @@ public:
 
     bool Insert(const HoraEntry& entry, long long& newId);
     bool UpdateHour(int indice, const HoraEntry& entry);
+    bool DeleteHour(int indice);
     bool QueryHours(const HoraFilter& filter, std::vector<HoraRow>& out);
 
     // Cronômetros em andamento (persistem no banco até serem encerrados).
@@ -165,6 +185,16 @@ public:
 
     bool ReportAggregate(const ReportQuery& query, std::vector<ReportItem>& out);
 
+    // Agregação das horas com os filtros da aba Horas. groupBy: 0 = total, 1 = tarefa, 2 = solicitante.
+    bool AggregateFiltered(const HoraFilter& filter, int groupBy, std::vector<ReportItem>& out);
+    // Solicitantes já usados pela pessoa (mais usados primeiro). Cacheado até a próxima escrita.
+    const std::vector<std::string>& Solicitantes(int pessoa);
+    bool ListSolicitantes(int pessoa, std::vector<std::string>& out);
+    // Gráficos salvos. SaveChart grava cabeçalho e séries numa transação e preenche chart.id.
+    bool SaveChart(SavedChart& chart);
+    bool ListCharts(int pessoa, std::vector<SavedChart>& out);
+    bool DeleteChart(int id);
+
     bool InsertTask(const TaskRow& task, int& newId);
     bool UpdateTask(const TaskRow& task);
     bool ListTasks(std::vector<TaskRow>& out);
@@ -175,8 +205,14 @@ private:
     bool StopInTx(int id, bool record, const std::string& fim, const std::string& note,
                   long long& newIndice);
     bool EndTx(bool ok);   // COMMIT se ok; senão ROLLBACK preservando a mensagem de erro
+    bool LoadSeries(int chartId, int pessoa, std::vector<DatasetSeries>& out);
 
     sqlite3*    db_      = nullptr;
     std::string error_;
     unsigned    version_ = 0;
+
+    std::vector<std::string> solCache_;
+    int                      solCachePessoa_  = 0;
+    unsigned                 solCacheVersion_ = 0;
+    bool                     solCacheOk_      = false;
 };

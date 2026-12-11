@@ -214,6 +214,11 @@ void ReviewView::Draw() {
     }
     DrawEditPopup(Tr("Adicionar tempo"), true);
     DrawEditPopup(Tr("Editar input"), false);
+    if (openDelete_) {
+        ImGui::OpenPopup(Tr("Excluir registro"));
+        openDelete_ = false;
+    }
+    DrawDeletePopup();
 }
 
 void ReviewView::BeginAdd(const DayInfo& d, int startMinutes, int endMinutes) {
@@ -250,7 +255,7 @@ void ReviewView::DrawEditPopup(const char* name, bool adding) {
     bool open = true;
     if (!ImGui::BeginPopupModal(name, &open, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings)) return;
 
-    editFields_.Draw(editSelectable_, false);
+    editFields_.Draw(editSelectable_, false, db_);
     if (!editErr_.empty()) {
         ImGui::PushStyleColor(ImGuiCol_Text, ColorErr());
         ImGui::TextWrapped("%s", editErr_.c_str());
@@ -477,7 +482,7 @@ void ReviewView::DrawDetail() {
         ImGui::TableSetupColumn(Tr("Tipo"),        ImGuiTableColumnFlags_WidthFixed, u * 6.5f);
         ImGui::TableSetupColumn(Tr("Solicitante"), ImGuiTableColumnFlags_WidthFixed, u * 7.0f);
         ImGui::TableSetupColumn(Tr("Observação"),  ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableSetupColumn(Tr("Ação"),        ImGuiTableColumnFlags_WidthFixed, u * 4.0f);
+        ImGui::TableSetupColumn(Tr("Ação"),        ImGuiTableColumnFlags_WidthFixed, u * 8.5f);
         ImGui::TableHeadersRow();
 
         for (int idx : d.rows) {
@@ -502,6 +507,8 @@ void ReviewView::DrawDetail() {
             ImGui::TextUnformatted(FlattenLines(r.e.observacao).c_str());
             ImGui::TableSetColumnIndex(7);
             if (ImGui::SmallButton(Tr("Editar"))) BeginEdit(r);
+            ImGui::SameLine();
+            if (ImGui::SmallButton(Tr("Excluir"))) BeginDelete(r.indice);
             ImGui::PopID();
         }
         ImGui::EndTable();
@@ -674,17 +681,35 @@ void ReviewView::DrawTimeline(const DayInfo& d) {
         }
     }
 
-    // Legenda: cor de cada tarefa do dia.
-    for (std::size_t k = 0; k < taskOrder.size(); ++k) {
-        const TaskRow* task = tasks_.Find(taskOrder[k]);
-        const std::string text = TaskCode(taskOrder[k]) + (task ? "  " + task->titulo : std::string());
-        const float need = ImGui::CalcTextSize(text.c_str()).x + u * 2.4f;
-        if (k > 0 && ImGui::GetContentRegionAvail().x > need) ImGui::SameLine(0.0f, u * 1.0f);
-        const ImVec2 p = ImGui::GetCursorScreenPos();
-        dl->AddRectFilled(ImVec2(p.x, p.y + 3.0f), ImVec2(p.x + u * 0.8f, p.y + 3.0f + u * 0.8f),
-                          RgbToU32(SchemeColor(scheme, static_cast<int>(k))), 2.0f);
-        ImGui::Dummy(ImVec2(u * 1.0f, u));
-        ImGui::SameLine(0.0f, 2.0f);
-        ImGui::TextUnformatted(text.c_str());
+}
+
+void ReviewView::BeginDelete(int indice) {
+    deleteIndice_ = indice;
+    openDelete_   = true;
+}
+
+void ReviewView::DrawDeletePopup() {
+    const float u = ImGui::GetFontSize();
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    bool open = true;
+    if (!ImGui::BeginPopupModal(Tr("Excluir registro"), &open,
+                                ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        return;
     }
+    ImGui::TextUnformatted((std::string(Tr("Input #")) + std::to_string(deleteIndice_)).c_str());
+    ImGui::TextWrapped("%s", Tr("Esta ação apaga o registro e não pode ser desfeita."));
+    ImGui::Spacing();
+    if (ImGui::Button(Tr("Excluir"), ImVec2(u * 7.0f, 0.0f))) {
+        if (db_.DeleteHour(deleteIndice_)) {
+            message_   = Tr("Input #") + std::to_string(deleteIndice_) + Tr(" excluído.");
+            messageOk_ = true;
+        } else {
+            message_   = Tr("Falha ao excluir: ") + db_.Error();
+            messageOk_ = false;
+        }
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(Tr("Cancelar"), ImVec2(u * 7.0f, 0.0f))) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
 }

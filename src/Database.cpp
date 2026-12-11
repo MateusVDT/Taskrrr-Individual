@@ -1,6 +1,7 @@
 #include "Database.h"
 
 #include "Lang.h"
+#include "Validation.h"
 
 #include <utility>
 
@@ -110,8 +111,62 @@ std::string BuildSchema() {
 
         "CREATE TRIGGER IF NOT EXISTS trg_cron_unico_ins BEFORE INSERT ON cronometros "
         "WHEN EXISTS (SELECT 1 FROM cronometros WHERE pessoa = NEW.pessoa) "
-        "BEGIN SELECT RAISE(ABORT, 'Já existe um cronômetro em andamento para esta pessoa.'); END;";
+        "BEGIN SELECT RAISE(ABORT, 'Já existe um cronômetro em andamento para esta pessoa.'); END;"
+        "CREATE TABLE IF NOT EXISTS graficos ("
+        " id        INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " pessoa    INTEGER NOT NULL CHECK (pessoa > 0),"
+        " nome      TEXT    NOT NULL CHECK (length(trim(nome)) > 0),"
+        " modelo    INTEGER NOT NULL CHECK (modelo BETWEEN 0 AND 3),"
+        " medida    INTEGER NOT NULL CHECK (medida IN (0, 1)),"
+        " agrupar   INTEGER NOT NULL CHECK (agrupar BETWEEN 0 AND 2),"
+        " criado_em TEXT    NOT NULL DEFAULT (datetime('now','localtime'))"
+        ");"
+        "CREATE TABLE IF NOT EXISTS grafico_series ("
+        " id          INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " grafico_id  INTEGER NOT NULL REFERENCES graficos (id) ON DELETE CASCADE,"
+        " ordem       INTEGER NOT NULL,"
+        " rotulo      TEXT    NOT NULL DEFAULT '',"
+        " tarefa      INTEGER NOT NULL DEFAULT 0,"
+        " tipo        INTEGER NOT NULL DEFAULT -1 CHECK (tipo IN (-1, 0, 1)),"
+        " solicitante TEXT    NOT NULL DEFAULT '',"
+        " texto       TEXT    NOT NULL DEFAULT '',"
+        " data_de     TEXT    NOT NULL DEFAULT '',"
+        " data_ate    TEXT    NOT NULL DEFAULT ''"
+        ");"
+        "CREATE INDEX IF NOT EXISTS idx_series_grafico ON grafico_series (grafico_id);";
     return sql;
+}
+
+// Condições da aba Horas. Solicitante e Observação aceitam termos separados por vírgula;
+// termo com '!' na frente = não contém. Todos os termos valem (E).
+std::string BuildHourWhere(const HoraFilter& f, std::vector<Param>& params) {
+    std::string where;
+    auto addCond = [&where](const std::string& cond) {
+        where += where.empty() ? " WHERE " : " AND ";
+        where += cond;
+    };
+    if (f.pessoa > 0) { addCond("h.pessoa = ?"); params.push_back(Param{ true, f.pessoa, std::string() }); }
+    if (f.tarefa > 0) { addCond("h.tarefa = ?"); params.push_back(Param{ true, f.tarefa, std::string() }); }
+    if (f.tipo >= 0 && f.tipo < kTipoCount) {
+        addCond("h.tipo = ?");
+        params.push_back(Param{ false, 0, kTipos[f.tipo] });
+    }
+    auto addTerms = [&addCond, &params](const char* col, const std::string& text) {
+        const TextTerms t = ParseTextTerms(text);
+        for (const std::string& term : t.include) {
+            addCond(std::string(col) + " LIKE ? ESCAPE '\\'");
+            params.push_back(Param{ false, 0, LikePattern(term) });
+        }
+        for (const std::string& term : t.exclude) {
+            addCond(std::string(col) + " NOT LIKE ? ESCAPE '\\'");
+            params.push_back(Param{ false, 0, LikePattern(term) });
+        }
+    };
+    addTerms("h.solicitante", f.solicitante);
+    if (!f.dataDe.empty())  { addCond("h.data >= ?"); params.push_back(Param{ false, 0, f.dataDe }); }
+    if (!f.dataAte.empty()) { addCond("h.data <= ?"); params.push_back(Param{ false, 0, f.dataAte }); }
+    addTerms("h.observacao", f.texto);
+    return where;
 }
 
 // Minutos de um registro (HH:MM validado pelas restrições da tabela).
@@ -258,29 +313,8 @@ bool Database::QueryHours(const HoraFilter& f, std::vector<HoraRow>& out) {
         return false;
     }
 
-    std::string where;
     std::vector<Param> params;
-    auto addCond = [&where](const char* cond) {
-        where += where.empty() ? " WHERE " : " AND ";
-        where += cond;
-    };
-
-    if (f.pessoa > 0) { addCond("h.pessoa = ?"); params.push_back(Param{ true, f.pessoa, std::string() }); }
-    if (f.tarefa > 0) { addCond("h.tarefa = ?"); params.push_back(Param{ true, f.tarefa, std::string() }); }
-    if (f.tipo >= 0 && f.tipo < kTipoCount) {
-        addCond("h.tipo = ?");
-        params.push_back(Param{ false, 0, kTipos[f.tipo] });
-    }
-    if (!f.solicitante.empty()) {
-        addCond("h.solicitante LIKE ? ESCAPE '\\'");
-        params.push_back(Param{ false, 0, LikePattern(f.solicitante) });
-    }
-    if (!f.dataDe.empty())  { addCond("h.data >= ?"); params.push_back(Param{ false, 0, f.dataDe }); }
-    if (!f.dataAte.empty()) { addCond("h.data <= ?"); params.push_back(Param{ false, 0, f.dataAte }); }
-    if (!f.texto.empty()) {
-        addCond("h.observacao LIKE ? ESCAPE '\\'");
-        params.push_back(Param{ false, 0, LikePattern(f.texto) });
-    }
+    const std::string where = BuildHourWhere(f, params);
 
     const std::string sql =
         "SELECT h.indice, h.pessoa, h.tarefa, h.tipo, h.solicitante, h.data, h.inicio, h.fim,"
@@ -691,4 +725,268 @@ bool Database::ReportAggregate(const ReportQuery& q, std::vector<ReportItem>& ou
         return false;
     }
     return true;
+}
+
+bool Database::AggregateFiltered(const HoraFilter& f, int groupBy, std::vector<ReportItem>& out) {
+    out.clear();
+    if (!db_) {
+        error_ = Tr("Banco de dados não está aberto.");
+        return false;
+    }
+    std::vector<Param> params;
+    const std::string where = BuildHourWhere(f, params);
+
+    std::string sql;
+    if (groupBy == 1) {
+        sql = std::string("SELECT h.tarefa, COALESCE(t.titulo, ''), '', SUM(") + kMinutesExpr +
+              "), COUNT(*) FROM horas h LEFT JOIN tarefas t ON t.id = h.tarefa" + where +
+              " GROUP BY h.tarefa;";
+    } else if (groupBy == 2) {
+        sql = std::string("SELECT 0, '', h.solicitante, SUM(") + kMinutesExpr +
+              "), COUNT(*) FROM horas h" + where + " GROUP BY h.solicitante;";
+    } else {
+        sql = std::string("SELECT 0, '', '', COALESCE(SUM(") + kMinutesExpr +
+              "), 0), COUNT(*) FROM horas h" + where + ";";
+    }
+
+    Stmt st;
+    int rc = sqlite3_prepare_v2(db_, sql.c_str(), -1, &st.s, nullptr);
+    for (size_t k = 0; rc == SQLITE_OK && k < params.size(); ++k) {
+        const int idx = static_cast<int>(k) + 1;
+        rc = params[k].isInt ? sqlite3_bind_int(st.s, idx, params[k].i)
+                             : BindText(st.s, idx, params[k].s);
+    }
+    if (rc != SQLITE_OK) {
+        error_ = Tr(sqlite3_errmsg(db_));
+        return false;
+    }
+    while ((rc = sqlite3_step(st.s)) == SQLITE_ROW) {
+        ReportItem it;
+        it.taskId      = sqlite3_column_int(st.s, 0);
+        it.titulo      = ColText(st.s, 1);
+        it.solicitante = ColText(st.s, 2);
+        it.minutes     = sqlite3_column_int64(st.s, 3);
+        it.count       = sqlite3_column_int(st.s, 4);
+        out.push_back(std::move(it));
+    }
+    if (rc != SQLITE_DONE) {
+        error_ = Tr(sqlite3_errmsg(db_));
+        out.clear();
+        return false;
+    }
+    return true;
+}
+
+bool Database::ListSolicitantes(int pessoa, std::vector<std::string>& out) {
+    out.clear();
+    if (!db_) {
+        error_ = Tr("Banco de dados não está aberto.");
+        return false;
+    }
+    Stmt st;
+    int rc = sqlite3_prepare_v2(db_,
+        "SELECT solicitante FROM horas WHERE pessoa = ?1 AND length(solicitante) > 0"
+        " GROUP BY solicitante ORDER BY COUNT(*) DESC, MAX(indice) DESC;",
+        -1, &st.s, nullptr);
+    if (rc == SQLITE_OK) rc = sqlite3_bind_int(st.s, 1, pessoa);
+    if (rc != SQLITE_OK) {
+        error_ = Tr(sqlite3_errmsg(db_));
+        return false;
+    }
+    while ((rc = sqlite3_step(st.s)) == SQLITE_ROW) out.push_back(ColText(st.s, 0));
+    if (rc != SQLITE_DONE) {
+        error_ = Tr(sqlite3_errmsg(db_));
+        out.clear();
+        return false;
+    }
+    return true;
+}
+
+const std::vector<std::string>& Database::Solicitantes(int pessoa) {
+    if (!solCacheOk_ || solCachePessoa_ != pessoa || solCacheVersion_ != version_) {
+        if (!ListSolicitantes(pessoa, solCache_)) solCache_.clear();
+        solCachePessoa_  = pessoa;
+        solCacheVersion_ = version_;
+        solCacheOk_      = true;
+    }
+    return solCache_;
+}
+
+bool Database::SaveChart(SavedChart& c) {
+    if (!db_) {
+        error_ = Tr("Banco de dados não está aberto.");
+        return false;
+    }
+    if (c.series.empty()) {
+        error_ = Tr("Adicione ao menos uma série.");
+        return false;
+    }
+    if (!Exec("BEGIN IMMEDIATE;")) return false;
+
+    bool ok = false;
+    do {
+        Stmt st;
+        int rc = sqlite3_prepare_v2(db_,
+            "INSERT INTO graficos (pessoa, nome, modelo, medida, agrupar)"
+            " VALUES (?1, ?2, ?3, ?4, ?5);",
+            -1, &st.s, nullptr);
+        if (rc == SQLITE_OK) rc = sqlite3_bind_int(st.s, 1, c.pessoa);
+        if (rc == SQLITE_OK) rc = BindText(st.s, 2, c.nome);
+        if (rc == SQLITE_OK) rc = sqlite3_bind_int(st.s, 3, c.modelo);
+        if (rc == SQLITE_OK) rc = sqlite3_bind_int(st.s, 4, c.medida);
+        if (rc == SQLITE_OK) rc = sqlite3_bind_int(st.s, 5, c.agrupar);
+        if (rc == SQLITE_OK) {
+            rc = sqlite3_step(st.s);
+            if (rc == SQLITE_DONE) rc = SQLITE_OK;
+        }
+        if (rc != SQLITE_OK) {
+            error_ = Tr(sqlite3_errmsg(db_));
+            break;
+        }
+        const sqlite3_int64 gid = sqlite3_last_insert_rowid(db_);
+
+        bool seriesOk = true;
+        int  ordem    = 0;
+        for (const DatasetSeries& se : c.series) {
+            Stmt s2;
+            const HoraFilter& f = se.filtro;
+            int r = sqlite3_prepare_v2(db_,
+                "INSERT INTO grafico_series (grafico_id, ordem, rotulo, tarefa, tipo,"
+                " solicitante, texto, data_de, data_ate)"
+                " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9);",
+                -1, &s2.s, nullptr);
+            if (r == SQLITE_OK) r = sqlite3_bind_int64(s2.s, 1, gid);
+            if (r == SQLITE_OK) r = sqlite3_bind_int(s2.s, 2, ordem);
+            if (r == SQLITE_OK) r = BindText(s2.s, 3, se.rotulo);
+            if (r == SQLITE_OK) r = sqlite3_bind_int(s2.s, 4, f.tarefa);
+            if (r == SQLITE_OK) r = sqlite3_bind_int(s2.s, 5, f.tipo);
+            if (r == SQLITE_OK) r = BindText(s2.s, 6, f.solicitante);
+            if (r == SQLITE_OK) r = BindText(s2.s, 7, f.texto);
+            if (r == SQLITE_OK) r = BindText(s2.s, 8, f.dataDe);
+            if (r == SQLITE_OK) r = BindText(s2.s, 9, f.dataAte);
+            if (r == SQLITE_OK) {
+                r = sqlite3_step(s2.s);
+                if (r == SQLITE_DONE) r = SQLITE_OK;
+            }
+            if (r != SQLITE_OK) {
+                error_ = Tr(sqlite3_errmsg(db_));
+                seriesOk = false;
+                break;
+            }
+            ++ordem;
+        }
+        if (!seriesOk) break;
+
+        c.id = static_cast<int>(gid);
+        ok   = true;
+    } while (false);
+
+    return EndTx(ok);
+}
+
+bool Database::LoadSeries(int chartId, int pessoa, std::vector<DatasetSeries>& out) {
+    Stmt st;
+    int rc = sqlite3_prepare_v2(db_,
+        "SELECT rotulo, tarefa, tipo, solicitante, texto, data_de, data_ate"
+        " FROM grafico_series WHERE grafico_id = ?1 ORDER BY ordem, id;",
+        -1, &st.s, nullptr);
+    if (rc == SQLITE_OK) rc = sqlite3_bind_int(st.s, 1, chartId);
+    if (rc != SQLITE_OK) {
+        error_ = Tr(sqlite3_errmsg(db_));
+        return false;
+    }
+    while ((rc = sqlite3_step(st.s)) == SQLITE_ROW) {
+        DatasetSeries se;
+        se.rotulo         = ColText(st.s, 0);
+        se.filtro.pessoa  = pessoa;
+        se.filtro.tarefa  = sqlite3_column_int(st.s, 1);
+        se.filtro.tipo    = sqlite3_column_int(st.s, 2);
+        se.filtro.solicitante = ColText(st.s, 3);
+        se.filtro.texto   = ColText(st.s, 4);
+        se.filtro.dataDe  = ColText(st.s, 5);
+        se.filtro.dataAte = ColText(st.s, 6);
+        out.push_back(std::move(se));
+    }
+    if (rc != SQLITE_DONE) {
+        error_ = Tr(sqlite3_errmsg(db_));
+        out.clear();
+        return false;
+    }
+    return true;
+}
+
+bool Database::ListCharts(int pessoa, std::vector<SavedChart>& out) {
+    out.clear();
+    if (!db_) {
+        error_ = Tr("Banco de dados não está aberto.");
+        return false;
+    }
+    {
+        Stmt st;
+        int rc = sqlite3_prepare_v2(db_,
+            "SELECT id, pessoa, nome, modelo, medida, agrupar FROM graficos"
+            " WHERE pessoa = ?1 ORDER BY id;",
+            -1, &st.s, nullptr);
+        if (rc == SQLITE_OK) rc = sqlite3_bind_int(st.s, 1, pessoa);
+        if (rc != SQLITE_OK) {
+            error_ = Tr(sqlite3_errmsg(db_));
+            return false;
+        }
+        while ((rc = sqlite3_step(st.s)) == SQLITE_ROW) {
+            SavedChart c;
+            c.id      = sqlite3_column_int(st.s, 0);
+            c.pessoa  = sqlite3_column_int(st.s, 1);
+            c.nome    = ColText(st.s, 2);
+            c.modelo  = sqlite3_column_int(st.s, 3);
+            c.medida  = sqlite3_column_int(st.s, 4);
+            c.agrupar = sqlite3_column_int(st.s, 5);
+            out.push_back(std::move(c));
+        }
+        if (rc != SQLITE_DONE) {
+            error_ = Tr(sqlite3_errmsg(db_));
+            out.clear();
+            return false;
+        }
+    }
+    for (SavedChart& c : out) {
+        if (!LoadSeries(c.id, c.pessoa, c.series)) {
+            out.clear();
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Database::DeleteChart(int id) {
+    if (!db_) {
+        error_ = Tr("Banco de dados não está aberto.");
+        return false;
+    }
+    if (!Exec("BEGIN IMMEDIATE;")) return false;
+    Stmt st;
+    int rc = sqlite3_prepare_v2(db_, "DELETE FROM graficos WHERE id = ?1;", -1, &st.s, nullptr);
+    if (rc == SQLITE_OK) rc = sqlite3_bind_int(st.s, 1, id);
+    if (rc == SQLITE_OK) {
+        rc = sqlite3_step(st.s);
+        if (rc == SQLITE_DONE) rc = SQLITE_OK;
+    }
+    if (rc != SQLITE_OK) error_ = Tr(sqlite3_errmsg(db_));
+    return EndTx(rc == SQLITE_OK);
+}
+
+bool Database::DeleteHour(int indice) {
+    if (!db_) {
+        error_ = Tr("Banco de dados não está aberto.");
+        return false;
+    }
+    if (!Exec("BEGIN IMMEDIATE;")) return false;
+    Stmt st;
+    int rc = sqlite3_prepare_v2(db_, "DELETE FROM horas WHERE indice = ?1;", -1, &st.s, nullptr);
+    if (rc == SQLITE_OK) rc = sqlite3_bind_int(st.s, 1, indice);
+    if (rc == SQLITE_OK) {
+        rc = sqlite3_step(st.s);
+        if (rc == SQLITE_DONE) rc = SQLITE_OK;
+    }
+    if (rc != SQLITE_OK) error_ = Tr(sqlite3_errmsg(db_));
+    return EndTx(rc == SQLITE_OK);
 }

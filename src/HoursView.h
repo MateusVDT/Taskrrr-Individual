@@ -20,7 +20,14 @@ private:
     void DrawTable();
     void DrawFooter();
     void DrawEditPopup();
+    void DrawDeletePopup();
     void ClearFilters();
+    HoraFilter CurrentFilter() const;
+    void SetPeriod(const std::string& isoFrom, const std::string& isoTo);
+    void DrawPeriodShortcuts();
+    void DrawBuilder();
+    void AddDraftSeries();
+    void SaveDraftChart();
     void SortRows(const ImGuiTableSortSpecs* specs);
     std::vector<TaskRow> BuildSelectable(int currentTask);
 
@@ -54,4 +61,16 @@ private:
     int                  editIndice_ = 0;
     bool                 openEdit_   = false;
     std::string          editErr_;
+
+    // Exclusão (com confirmação)
+    int                  deleteIndice_ = 0;
+    bool                 openDelete_   = false;
+
+    // Montar gráfico para Relatórios
+    char                       chartName_[64]  = {};
+    int                        chartModelo_    = 0;
+    int                        chartMedida_    = 0;
+    int                        chartAgrupar_   = 0;
+    char                       seriesName_[64] = {};
+    std::vector<DatasetSeries> draftSeries_;
 };

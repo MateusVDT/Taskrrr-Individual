@@ -4,6 +4,8 @@
 #include "ColorSchemes.h"
 #include "Validation.h"
 
+#include <map>
+
 namespace {
 
 std::string TaskLabel(const TaskRow& t) {
@@ -194,6 +196,75 @@ bool TaskPicker::Draw(const char* id, int& taskId, const std::vector<TaskRow>& l
         }
         if (shown == 0) ImGui::TextDisabled("%s", Tr("Nenhuma tarefa encontrada."));
         ImGui::EndCombo();
+    }
+    return changed;
+}
+
+bool SuggestInput(const char* id, char* buf, size_t cap, const std::vector<std::string>& options,
+                  float width) {
+    // Lista aberta por campo: fica visível enquanto o campo está ativo ou o mouse está sobre ela.
+    // Usa uma área filha logo abaixo do campo (não um popup), para funcionar dentro de modais.
+    static std::map<std::string, bool> openLists;
+    bool& open = openLists[id];
+
+    ImGui::SetNextItemWidth(width);
+    bool changed = ImGui::InputText(id, buf, cap);
+    const bool   active   = ImGui::IsItemActive();
+    const ImVec2 itemSize = ImGui::GetItemRectSize();
+    if (active) open = true;
+
+    // Só o trecho após a última vírgula é sugerido; "a, !b" -> sugere para "b".
+    const std::string full(buf);
+    const std::string::size_type comma = full.find_last_of(',');
+    const std::string head = comma == std::string::npos ? std::string() : full.substr(0, comma + 1);
+    const std::string frag = comma == std::string::npos ? full : full.substr(comma + 1);
+
+    std::string::size_type p = frag.find_first_not_of(" \t");
+    bool negated = false;
+    if (p != std::string::npos && frag[p] == '!') {
+        negated = true;
+        p = frag.find_first_not_of(" \t", p + 1);
+    }
+    std::string typed = p == std::string::npos ? std::string() : frag.substr(p);
+    while (!typed.empty() && (typed.back() == ' ' || typed.back() == '\t')) typed.pop_back();
+
+    std::vector<const std::string*> matches;
+    if (!typed.empty()) {
+        for (const std::string& o : options) {
+            if (ContainsNoCase(o, typed)) {
+                matches.push_back(&o);
+                if (matches.size() >= 12) break;
+            }
+        }
+    }
+    if (matches.empty()) {
+        if (!active) open = false;
+        return changed;
+    }
+
+    if (open) {
+        const std::size_t rows = matches.size() < 6 ? matches.size() : 6;
+        const float       h    = ImGui::GetTextLineHeightWithSpacing() * static_cast<float>(rows) +
+                           ImGui::GetStyle().WindowPadding.y * 2.0f;
+        const std::string childId = std::string("##sugestoes") + id;
+        bool picked  = false;
+        bool hovered = false;
+        if (ImGui::BeginChild(childId.c_str(), ImVec2(itemSize.x, h), ImGuiChildFlags_Borders)) {
+            for (const std::string* o : matches) {
+                if (ImGui::Selectable(o->c_str())) {
+                    const std::string next = head + (head.empty() ? std::string() : std::string(" ")) +
+                                             (negated ? "!" : "") + *o;
+                    CopyToBuf(buf, cap, next);
+                    changed = true;
+                    picked  = true;
+                    break;
+                }
+            }
+            hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
+        }
+        ImGui::EndChild();
+        if (picked) open = false;
+        else if (!active && !hovered) open = false;
     }
     return changed;
 }

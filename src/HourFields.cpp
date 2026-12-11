@@ -86,7 +86,7 @@ bool HourFields::Validate(const std::vector<TaskRow>& selectable, HoraEntry& e,
     return true;
 }
 
-void HourFields::Draw(const std::vector<TaskRow>& selectable, bool timerMode) {
+void HourFields::Draw(const std::vector<TaskRow>& selectable, bool timerMode, Database& db) {
     if (!ImGui::BeginTable("##campos", 2)) return;
     ImGui::TableSetupColumn("##rotulo", ImGuiTableColumnFlags_WidthFixed);
     ImGui::TableSetupColumn("##campo", ImGuiTableColumnFlags_WidthStretch);
@@ -115,8 +115,7 @@ void HourFields::Draw(const std::vector<TaskRow>& selectable, bool timerMode) {
     ImGui::Combo("##tipo", &tipo_, TrList(kTipos, kTipoCount), kTipoCount);
 
     row(Tr("Solicitante (Time)"));
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::InputText("##solicitante", solicitante_, sizeof solicitante_);
+    SuggestInput("##solicitante", solicitante_, sizeof solicitante_, db.Solicitantes(pessoa_), -FLT_MIN);
 
     if (!timerMode) {
         row(Tr("Data"));

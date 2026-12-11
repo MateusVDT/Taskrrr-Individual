@@ -1,6 +1,7 @@
 #pragma once
 #include <ctime>
 #include <string>
+#include <vector>
 
 // "31/12/2012" -> "2012-12-31"
 bool ParseDateBR(const char* text, std::string& iso);
@@ -44,3 +45,11 @@ bool ParseDateTimeLocal(const std::string& text, std::time_t& out);
 
 // 3725 -> "01:02:05"
 std::string FormatElapsed(long long seconds);
+
+// Termos de um filtro de texto separados por vírgula. "a, b, !c" = contém "a" E contém "b"
+// E não contém "c". Termos vazios são ignorados.
+struct TextTerms {
+    std::vector<std::string> include;
+    std::vector<std::string> exclude;
+};
+TextTerms ParseTextTerms(const std::string& text);

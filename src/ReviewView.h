@@ -41,6 +41,8 @@ private:
     void BeginAdd(const DayInfo& d, int startMinutes, int endMinutes);
     void BeginEdit(const HoraRow& row);
     void DrawEditPopup(const char* name, bool adding);
+    void BeginDelete(int indice);
+    void DrawDeletePopup();
 
     Database&  db_;
     TaskCache& tasks_;
@@ -69,6 +71,9 @@ private:
     bool                 openEdit_ = false;
 
     std::string error_;
+    int                  deleteIndice_ = 0;
+    bool                 openDelete_   = false;
+
     std::string message_;
     bool        messageOk_     = false;
 };

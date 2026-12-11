@@ -36,6 +36,10 @@ const ThemeDef kThemes[] = {
     { { "noturno",    "Azul Noturno"     }, kPalette, 0x242429, 0x32373D, 0xEBEDF0, 0x3F6A99, 0x7FA8D4, 4.0f },
     { { "ciano",      "Cinza e Ciano"    }, kPalette, 0x14171C, 0x1D2229, 0xFFFFFF, 0x0A8FB8, 0x00C0FF, 4.0f },
     { { "aurora",     "Aurora"           }, kPalette, 0x1F1416, 0x3A2325, 0xFFE9D6, 0xE07B39, 0xFFB066, 6.0f },
+    { { "solarized",        "Solarized"                     }, kPalette, 0xFDF6E3, 0xEEE8D5, 0x657B83, 0x268BD2, 0x2AA198, 4.0f },
+    { { "solarized-dark",   "Solarized Dark"                }, kPalette, 0x002B36, 0x073642, 0x839496, 0x268BD2, 0x2AA198, 4.0f },
+    { { "solarized-alto",   "Solarized Alto Contraste"      }, kPalette, 0xFFFDF5, 0xE8E0C8, 0x073642, 0x1A5FA0, 0x00695C, 4.0f },
+    { { "solarized-dark-alto", "Solarized Dark Alto Contraste" }, kPalette, 0x00212B, 0x03323F, 0xFDF6E3, 0x4FA8E8, 0x2EE0C8, 4.0f },
 };
 
 constexpr int kThemeTotal = static_cast<int>(sizeof kThemes / sizeof kThemes[0]);

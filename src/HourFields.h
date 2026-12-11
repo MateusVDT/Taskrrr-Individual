@@ -20,7 +20,7 @@ public:
 
     // 'selectable' = tarefas que podem ser escolhidas.
     // timerMode: só Pessoa, Tarefa, Tipo e Solicitante (data/hora/observação são do cronômetro).
-    void Draw(const std::vector<TaskRow>& selectable, bool timerMode);
+    void Draw(const std::vector<TaskRow>& selectable, bool timerMode, Database& db);
     bool Validate(const std::vector<TaskRow>& selectable, HoraEntry& out, std::string& err,
                   bool requireTimes) const;
 

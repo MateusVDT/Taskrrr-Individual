@@ -51,6 +51,9 @@ private:
     bool FinishTimer(const TimerRow& t, const std::string& fim, const std::string& note,
                      std::string& err);
     void SaveManual();
+    void OpenBackdate();
+    bool StartBackdated(std::string& err);
+    void DrawBackdatePopup();
     void SetStatus(bool ok, const std::string& msg);
 
     Database&   db_;
@@ -86,6 +89,12 @@ private:
     char        interruptObs_[128]  = {};
     std::string interruptErr_;
     bool        openInterrupt_ = false;
+
+    // Iniciar a partir de um horário passado (hoje)
+    bool      openBackdate_ = false;
+    char      backdateTime_[8] = {};
+    std::string backdateErr_;
+    HoraEntry backdateBase_;   // tarefa, tipo e solicitante herdados
 
     // Descartar cronômetro (confirmação)
     int  discardId_   = 0;

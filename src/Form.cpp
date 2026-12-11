@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <cstdlib>
 #include <iterator>
 #include <utility>
 
@@ -10,6 +11,7 @@
 
 #include "Config.h"
 #include "Database.h"
+#include "Review.h"
 #include "TaskCache.h"
 #include "Validation.h"
 #include "Widgets.h"
@@ -36,6 +38,20 @@ EndInfo ComputeEnd(const TimerRow& t) {
 }
 
 bool IsInterruption(const TimerRow& t) { return t.tipo == kTipos[1]; }
+
+// Início sugerido (HH:MM) pelo gabarito do dia: o período mais recente que já começou
+// ou, se nenhum começou, o primeiro. Vazio se o dia não tem expediente.
+std::string ScheduleStart(const WeekSchedule& sched, int weekday, bool dayOff, int nowMin) {
+    if (dayOff || weekday < 0 || weekday > 6) return std::string();
+    const DaySchedule& d = sched.day[weekday];
+    if (!d.enabled || d.intervals.empty()) return std::string();
+    int pick = -1;
+    for (const Interval& iv : d.intervals) {
+        if (iv.start <= nowMin) pick = iv.start;   // intervalos ordenados: fica o último que começou
+    }
+    if (pick < 0) pick = d.intervals.front().start;
+    return MinutesToHM(pick);
+}
 
 } // namespace
 
@@ -353,12 +369,14 @@ void HoursForm::DrawTimerRow(const TimerRow& t, RowActions& act) {
 void HoursForm::DrawTimerTab() {
     const float u = ImGui::GetFontSize();
 
-    fields_.Draw(tasks_.Open(), true);
+    fields_.Draw(tasks_.Open(), true, db_);
 
     ImGui::Spacing();
     const bool busy = HasTimerFor(fields_.Pessoa());   // uma tarefa por vez
     ImGui::BeginDisabled(!db_.IsOpen() || busy);
     if (ImGui::Button(Tr("Iniciar"), ImVec2(u * 9.0f, u * 2.2f))) StartTimer();
+    ImGui::SameLine();
+    if (ImGui::Button(Tr("Iniciar a partir de..."), ImVec2(u * 12.0f, u * 2.2f))) OpenBackdate();
     ImGui::EndDisabled();
     if (busy) ImGui::TextDisabled("%s", Tr("Encerre o cronômetro atual para iniciar outro."));
     DrawStatus();
@@ -414,7 +432,7 @@ void HoursForm::DrawTimerTab() {
 void HoursForm::DrawManualTab() {
     const float u = ImGui::GetFontSize();
 
-    fields_.Draw(tasks_.Open(), false);
+    fields_.Draw(tasks_.Open(), false, db_);
 
     ImGui::Spacing();
     ImGui::BeginDisabled(!db_.IsOpen());
@@ -449,6 +467,12 @@ void HoursForm::DrawPopups() {
     const float w = std::min(u * 28.0f, ImGui::GetIO().DisplaySize.x - u);
     const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
     const ImGuiWindowFlags pf = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings;
+
+    if (openBackdate_) {
+        ImGui::OpenPopup(Tr("Iniciar a partir de"));
+        openBackdate_ = false;
+    }
+    DrawBackdatePopup();
 
     if (openStop_) {
         ImGui::OpenPopup(Tr("Encerrar cronômetro"));
@@ -615,4 +639,137 @@ void HoursForm::Draw() {
     DrawPopups();
 
     ImGui::End();
+}
+
+void HoursForm::OpenBackdate() {
+    backdateErr_.clear();
+    backdateTime_[0] = '\0';
+    openBackdate_    = false;
+
+    const std::string now = NowDateTimeLocal();
+    if (now.size() != 19) {
+        SetStatus(false, Tr("Não foi possível obter a hora atual."));
+        return;
+    }
+    const std::string today  = now.substr(0, 10);
+    const std::string nowHM  = now.substr(11, 5);
+    const int         nowMin = HMToMinutes(nowHM);
+
+    HoraEntry   current;
+    std::string err;
+    const bool  hasFields = fields_.Validate(tasks_.Open(), current, err, false);
+
+    // Registros de hoje: o último (maior fim) fornece tarefa, tipo e solicitante.
+    HoraFilter f;
+    f.pessoa  = fields_.Pessoa();
+    f.dataDe  = today;
+    f.dataAte = today;
+    std::vector<HoraRow> rows;
+    if (!db_.QueryHours(f, rows)) {
+        SetStatus(false, Tr("Falha ao consultar: ") + db_.Error());
+        return;
+    }
+    const HoraRow* last = nullptr;
+    for (const HoraRow& r : rows) {
+        if (!last || r.e.fim > last->e.fim) last = &r;
+    }
+
+    if (last) {
+        backdateBase_ = last->e;
+    } else {
+        if (!hasFields) {
+            SetStatus(false, err);
+            return;
+        }
+        backdateBase_ = current;
+    }
+
+    // Sugestão: fim do último registro (se já terminou); senão, pelo gabarito do dia.
+    // Sugestão: início do último intervalo válido do gabarito (ou o primeiro, se nenhum começou).
+    std::string start;
+    {
+        std::vector<std::string> folgas;
+        if (!db_.ListDaysOff(f.pessoa, today, today, folgas)) {
+            SetStatus(false, Tr("Falha ao consultar: ") + db_.Error());
+            return;
+        }
+        const bool dayOff = std::find(folgas.begin(), folgas.end(), today) != folgas.end();
+        const int  y     = std::atoi(now.substr(0, 4).c_str());
+        const int  m     = std::atoi(now.substr(5, 2).c_str());
+        const int  d     = std::atoi(now.substr(8, 2).c_str());
+        start = ScheduleStart(cfg_.schedule, WeekdayIndex(y, m, d), dayOff, nowMin);
+    }
+    CopyToBuf(backdateTime_, sizeof backdateTime_, start);
+    openBackdate_ = true;
+}
+
+bool HoursForm::StartBackdated(std::string& err) {
+    std::string hm;
+    if (!ParseTimeHM(backdateTime_, hm)) {
+        err = Tr("Horário inválido. Use HH:MM.");
+        return false;
+    }
+    const std::string now = NowDateTimeLocal();
+    if (now.size() != 19) {
+        err = Tr("Não foi possível obter a hora atual.");
+        return false;
+    }
+    if (HasTimerFor(backdateBase_.pessoa)) {
+        err = Tr("Já existe um cronômetro em andamento. Encerre-o antes de iniciar outro.");
+        return false;
+    }
+    if (hm >= now.substr(11, 5)) {
+        err = Tr("O horário deve ser anterior a agora.");
+        return false;
+    }
+
+    TimerRow t;
+    t.pessoa      = backdateBase_.pessoa;
+    t.tarefa      = backdateBase_.tarefa;
+    t.tipo        = backdateBase_.tipo;
+    t.solicitante = backdateBase_.solicitante;
+    t.iniciadoEm  = now.substr(0, 10) + " " + hm + ":00";
+
+    int newId = 0;
+    if (!db_.StartTimer(t, newId)) {
+        err = Tr("Falha ao iniciar: ") + db_.Error();
+        return false;
+    }
+    cfg_.lastSolicitante = t.solicitante;
+    SaveLastUsed(cfg_);
+    SetStatus(true, Tr("Cronômetro iniciado às ") + hm + ".");
+    return true;
+}
+
+void HoursForm::DrawBackdatePopup() {
+    const float u = ImGui::GetFontSize();
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    bool open = true;
+    if (!ImGui::BeginPopupModal(Tr("Iniciar a partir de"), &open,
+                                ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize |
+                                    ImGuiWindowFlags_NoSavedSettings)) {
+        return;
+    }
+
+    ImGui::PushTextWrapPos(u * 26.0f);
+    ImGui::TextWrapped("%s", Tr("Informe o horário de hoje em que o cronômetro começou. A sugestão é o início do último intervalo de trabalho do gabarito."));
+    ImGui::PopTextWrapPos();
+    ImGui::Spacing();
+    ImGui::SetNextItemWidth(u * 8.0f);
+    ImGui::InputTextWithHint("##backtime", Tr("HH:MM"), backdateTime_, sizeof backdateTime_,
+                             ImGuiInputTextFlags_CallbackCharFilter, FilterTimeChars);
+    if (!backdateErr_.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ColorErr());
+        ImGui::TextWrapped("%s", backdateErr_.c_str());
+        ImGui::PopStyleColor();
+    }
+    ImGui::Spacing();
+    if (ImGui::Button(Tr("Iniciar"), ImVec2(u * 7.0f, 0.0f))) {
+        std::string err;
+        if (StartBackdated(err)) ImGui::CloseCurrentPopup();
+        else backdateErr_ = err;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(Tr("Cancelar"), ImVec2(u * 7.0f, 0.0f))) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
 }

@@ -44,6 +44,11 @@ void TooltipIfHovered(const std::string& text);
 bool LabelCombo(const char* id, const std::string& current, const char* const* items, int count,
                 int& picked, float width);
 
+// Campo de texto com sugestões. Enquanto digita, lista os valores de 'options' que contêm o
+// trecho após a última vírgula (um '!' inicial é preservado). Devolve true se o texto mudou.
+bool SuggestInput(const char* id, char* buf, size_t cap, const std::vector<std::string>& options,
+                  float width);
+
 // Combo pesquisável de tarefas. noneLabel != nullptr adiciona a opção "nenhuma"
 // (ID 0). Só permite escolher itens de 'list'.
 class TaskPicker {
